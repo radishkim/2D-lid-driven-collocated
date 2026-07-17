@@ -1,0 +1,89 @@
+{
+    "python-envs.defaultEnvManager": "ms-python.python:conda",
+    "python-envs.defaultPackageManager": "ms-python.python:conda",
+    "editor.fontFamily": "Fira Code, Consolas, 'Courier New', monospace",
+    "editor.fontWeight": "500",
+    "editor.fontSize": 15,
+
+
+    "editor.bracketPairColorization.enabled": false,
+    "editor.semanticHighlighting.enabled": true,
+
+    "workbench.colorCustomizations": {
+        "editor.background":"#262626"
+    },
+
+    "editor.semanticTokenColorCustomizations": {
+        "rules":{
+            "module":{
+                "foreground": "#a6e22e",
+                "fontStyle": "underline"
+            }            
+        }
+    },
+
+    "editor.tokenColorCustomizations": {
+        "textMateRules": [
+            {
+                "scope": ["keyword.control.import.python", "keyword.control.flow.python", "keyword.operator"],
+                "settings":{
+                    "foreground": "#f92672"
+                }
+            },
+            {
+                "scope": "entity.name.class",
+                "settings":{
+                    "foreground": "#a6e22e",
+                    "fontStyle": "underline"
+                }
+            },
+            {
+                "scope": ["entity.name.function", "meta.function-call.generic"],
+                "settings": {
+                    "foreground": "#a6e22e"
+                }
+            },
+            {
+                "scope": "variable.parameter",
+                "settings":{
+                    "foreground": "#fd971f",
+                    "fontStyle": "italic"
+                }
+            },
+            {
+                "scope": "constant.numeric",
+                "settings":{
+                    "foreground": "#ae81ff"
+                }
+            },
+            {
+                "scope": [
+                    "variable.other.constant",
+                    "variable",
+                    "punctuation.parenthesis.begin.python",
+                    "punctuation.parenthesis.end.python",
+                    "punctuation.section.brackets.begin.python",
+                    "punctuation.section.brackets.end.python"
+                ],
+                "settings":{
+                    "foreground": "#ffffff"
+                }                
+            },
+            {
+                "scope": ["comment"],
+                "settings": {
+                    "foreground": "#05efdb"
+                }
+            },
+            {
+                "scope": ["storage.type.function", "keyword.control.def"],
+                "settings": {
+                    "foreground": "#66d9ef",
+                    "fontStyle": "italic"
+                }
+            }
+        ]
+    }
+    
+
+}

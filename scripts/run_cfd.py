@@ -1,0 +1,48 @@
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT / "src"))
+
+from lid_driven import SimulationConfig, run_simulation  # noqa: E402
+from lid_driven.grid import cell_coordinates  # noqa: E402
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Collocated lid-driven cavity")
+    parser.add_argument("solver", choices=("sor", "dct", "multigrid"), nargs="?", default="dct")
+    parser.add_argument("--re", type=float, default=100.0)
+    parser.add_argument("--nx", type=int, default=128)
+    parser.add_argument("--ny", type=int, default=128)
+    parser.add_argument("--dt", type=float, default=0.002)
+    parser.add_argument("--max-steps", type=int, default=100_000)
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    config = SimulationConfig(
+        nx=args.nx, ny=args.ny, re=args.re, dt=args.dt,
+        max_timestep=args.max_steps, poisson_solver=args.solver,
+    )
+    output = PROJECT_ROOT / "results" / "data" / (
+        f"solution_Re{args.re:g}_{args.nx}x{args.ny}_{args.solver}.npz"
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    def save(result):
+        x, y = cell_coordinates(config)
+        np.savez_compressed(output, **result, x=x, y=y, re=config.re,
+                            dx=config.dx, dy=config.dy, dt=config.dt,
+                            poisson_solver=config.poisson_solver)
+
+    result = run_simulation(config, checkpoint_callback=save)
+    save(result)
+    print(f"Saved: {output}")
+
+
+if __name__ == "__main__":
+    main()
