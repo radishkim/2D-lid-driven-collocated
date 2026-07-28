@@ -19,7 +19,8 @@ def test_poisson_manufactured_solution(name, tolerance):
     rhs = np.zeros((nx + 2, ny + 2))
     rhs[1:-1, 1:-1] = apply_laplacian_inner(exact, dx, dy)
     config = SimulationConfig(
-        nx=nx, ny=ny, poisson_solver=name, poisson_tolerance=1.0e-8,
+        nx=nx + 2, ny=ny + 2, poisson_solver=name,
+        pressure_tolerance=1.0e-8, sor_tolerance=1.0e-8,
         sor_max_iter=30_000, multigrid_max_cycles=300,
     )
     phi = solve_poisson(rhs, dx, dy, config)

@@ -10,12 +10,12 @@ def solve_poisson(rhs, dx, dy, config, initial=None):
         return solve_poisson_dct(rhs, dx, dy)
     if name == "sor":
         return solve_poisson_sor(
-            rhs, dx, dy, config.sor_omega, config.poisson_tolerance,
+            rhs, dx, dy, config.sor_omega, config.sor_tolerance,
             config.sor_max_iter, initial,
         )
     if name == "multigrid":
         return solve_poisson_multigrid(
-            rhs, dx, dy, config.poisson_tolerance,
+            rhs, dx, dy, config.multigrid_tolerance,
             config.multigrid_max_cycles, config.multigrid_pre_smooth,
             config.multigrid_post_smooth, config.multigrid_omega, initial,
         )

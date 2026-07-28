@@ -13,12 +13,18 @@ from lid_driven.grid import cell_coordinates  # noqa: E402
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Collocated lid-driven cavity")
-    parser.add_argument("solver", choices=("sor", "dct", "multigrid"), nargs="?", default="dct")
+    parser.add_argument(
+        "solver",
+        choices=("sor", "dct", "multigrid"),
+        nargs="?",
+        default="sor",
+        help="pressure-correction solver (default: sor, omega=1.7)",
+    )
     parser.add_argument("--re", type=float, default=100.0)
-    parser.add_argument("--nx", type=int, default=128)
-    parser.add_argument("--ny", type=int, default=128)
-    parser.add_argument("--dt", type=float, default=0.002)
-    parser.add_argument("--max-steps", type=int, default=100_000)
+    parser.add_argument("--nx", type=int, default=130, help="total x size including ghosts")
+    parser.add_argument("--ny", type=int, default=130, help="total y size including ghosts")
+    parser.add_argument("--dt", type=float, default=0.005)
+    parser.add_argument("--max-steps", type=int, default=1_000_000)
     return parser.parse_args()
 
 
