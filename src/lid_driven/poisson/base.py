@@ -4,7 +4,11 @@ from .sor import solve_poisson_sor
 
 
 def solve_poisson(rhs, dx, dy, config, initial=None):
-    """Dispatch a homogeneous-Neumann Poisson solve."""
+    """Dispatch a homogeneous-Neumann Poisson solve.
+
+    The actual solver is selected from configuration: either a fast direct
+    DCT solver, an iterative SOR solver, or a multigrid method.
+    """
     name = config.poisson_solver.lower()
     if name == "dct":
         return solve_poisson_dct(rhs, dx, dy)

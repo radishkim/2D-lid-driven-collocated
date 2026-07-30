@@ -16,6 +16,9 @@ def solve_poisson_sor(
     The pressure correction has homogeneous-Neumann conditions on every wall.
     Therefore the interior RHS mean is removed for compatibility and the
     arbitrary mean of ``phi`` is removed after every SOR sweep.
+
+    The algorithm performs Gauss-Seidel updates with relaxation parameter
+    ``omega`` and checks the maximum update magnitude for convergence.
     """
     compatible_rhs = rhs.copy()
     compatible_rhs[1:-1, 1:-1] -= (

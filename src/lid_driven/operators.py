@@ -1,3 +1,10 @@
+"""Operators and finite-volume utilities for the collocated solver.
+
+This module defines discrete gradient, Laplacian, convection, implicit
+diffusion, Rhie--Chow face interpolation, pressure projection, and pressure
+update operations.
+"""
+
 import numpy as np
 
 from .boundary import (
@@ -65,6 +72,8 @@ def _convection_terms(u, v, u_face, v_face, dx, dy):
     centre_u = u[1:-1, 1:-1]
     centre_v = v[1:-1, 1:-1]
 
+    # Compute centred cell averages for the velocity values at the faces.
+    # These averages are used in the conservative finite-volume fluxes.
     u_e = 0.5 * (centre_u + u[2:, 1:-1])
     u_w = 0.5 * (centre_u + u[:-2, 1:-1])
     u_n = 0.5 * (centre_u + u[1:-1, 2:])
@@ -91,7 +100,7 @@ def _convection_terms(u, v, u_face, v_face, dx, dy):
     return convection_u, convection_v
 
 
-def compute_u_rhs(
+def compute_momentum_rhs(
     u,
     v,
     up,
@@ -106,25 +115,21 @@ def compute_u_rhs(
     dt,
     re,
 ):
-    """Build the u-momentum correction RHS.
+    """Build both collocated momentum RHS arrays.
 
-    The current and previous conservative convection terms form AB2:
-    ``1.5*N^n - 0.5*N^(n-1)``.  At startup the current and previous fields are
-    equal, so the same expression automatically reduces to first-order AB1.
-
-    The explicit ``dt/Re*L(u)`` term and the implicit half-diffusion TDMA
-    operator together reproduce the correction-form Crank--Nicolson method
-    used by the staggered reference.  ``-dt*dp/dx`` is included because a
-    collocated Rhie--Chow interpolation must know the old cell pressure term.
+    This routine computes shared convection and pressure gradient terms once,
+    then returns both u and v momentum RHS arrays needed for the implicit
+    diffusion step.
     """
-    convection_u, _ = _convection_terms(
+    convection_u, convection_v = _convection_terms(
         u, v, u_face, v_face, dx, dy
     )
-    previous_convection_u, _ = _convection_terms(
+    previous_convection_u, previous_convection_v = _convection_terms(
         up, vp, up_face, vp_face, dx, dy
     )
     diffusion_u = cell_laplacian(u, dx, dy)
-    pressure_gradient_x, _ = cell_gradient(p, dx, dy)
+    diffusion_v = cell_laplacian(v, dx, dy)
+    pressure_gradient_x, pressure_gradient_y = cell_gradient(p, dx, dy)
 
     rhsu = np.zeros_like(u)
     rhsu[1:-1, 1:-1] = (
@@ -135,33 +140,6 @@ def compute_u_rhs(
         + dt / re * diffusion_u[1:-1, 1:-1]
         - dt * pressure_gradient_x[1:-1, 1:-1]
     )
-    return rhsu
-
-
-def compute_v_rhs(
-    u,
-    v,
-    up,
-    vp,
-    u_face,
-    v_face,
-    up_face,
-    vp_face,
-    p,
-    dx,
-    dy,
-    dt,
-    re,
-):
-    """Build the v-momentum correction RHS using AB2 and CN splitting."""
-    _, convection_v = _convection_terms(
-        u, v, u_face, v_face, dx, dy
-    )
-    _, previous_convection_v = _convection_terms(
-        up, vp, up_face, vp_face, dx, dy
-    )
-    diffusion_v = cell_laplacian(v, dx, dy)
-    _, pressure_gradient_y = cell_gradient(p, dx, dy)
 
     rhsv = np.zeros_like(v)
     rhsv[1:-1, 1:-1] = (
@@ -172,7 +150,10 @@ def compute_v_rhs(
         + dt / re * diffusion_v[1:-1, 1:-1]
         - dt * pressure_gradient_y[1:-1, 1:-1]
     )
-    return rhsv
+
+    return rhsu, rhsv
+
+
 
 
 def solve_diffusion_tdma(rhs, dx, dy, dt, re):
@@ -181,6 +162,10 @@ def solve_diffusion_tdma(rhs, dx, dy, dt, re):
     This mirrors the staggered ``solve_u_diffusion_tdma`` and
     ``solve_v_diffusion_tdma`` functions.  Since collocated u and v have the
     same shape, one routine serves both components.
+
+    The implicit diffusion operator is split into x- and y-direction
+    tridiagonal systems (ADI factorization).  Each TDMA call solves one
+    directional component of the correction.
     """
     nx, ny = rhs.shape
     beta_x = dt / (2.0 * re * dx**2)
@@ -195,6 +180,7 @@ def solve_diffusion_tdma(rhs, dx, dy, dt, re):
 
     x_sweep = np.zeros_like(rhs)
     for iy in range(1, ny - 1):
+        # Solve implicit diffusion in the x direction for each y-slice.
         x_sweep[:, iy] = tdma(a_x, b_x, c_x, rhs[:, iy])
 
     # Second factor: (I - beta_y*delta_y) correction = intermediate.
@@ -206,6 +192,7 @@ def solve_diffusion_tdma(rhs, dx, dy, dt, re):
 
     correction = np.zeros_like(rhs)
     for ix in range(1, nx - 1):
+        # Solve the second implicit diffusion factor in y for each x-slice.
         correction[ix, :] = tdma(
             a_y, b_y, c_y, x_sweep[ix, :]
         )
@@ -236,15 +223,20 @@ def rhie_chow_faces(uhat, vhat, p, pressure_response, dx, dy):
     """Construct pressure-sensitive predicted face velocities.
 
     A linear average of cell predictors contains the wide-stencil interpolated
-    cell pressure gradient.  Rhie--Chow restores that contribution and
-    subtracts the compact adjacent-cell pressure difference.  Consequently a
+    cell pressure gradient. Rhie--Chow restores that contribution and
+    subtracts the compact adjacent-cell pressure difference. Consequently a
     checkerboard pressure changes face flux and cannot decouple from
     continuity.
+
+    The face flux correction uses the approximate momentum response
+    coefficient to couple pressure and mass flux on the collocated grid.
     """
     gradient_x, gradient_y = cell_gradient(p, dx, dy)
     u_face_hat, v_face_hat = interpolate_velocity_faces(uhat, vhat)
     d = pressure_response
 
+    # Correct face velocities using the pressure gradient and Rhie--Chow
+    # pressure-difference term to prevent pressure-velocity decoupling.
     u_face_hat[1:-1, 1:-1] += d * (
         0.5 * (
             gradient_x[1:-2, 1:-1]
@@ -272,48 +264,34 @@ def project_velocity(
     dy,
     pressure_response,
 ):
-    """Project both collocated cell velocity and face mass flux."""
+    """Project both collocated cell velocity and face mass flux.
+
+    The pressure correction is applied to both the cell-centred intermediate
+    velocity and the interpolated face velocities so that the final field
+    satisfies the continuity constraint.
+    """
     d = pressure_response
     phi_gradient_x, phi_gradient_y = cell_gradient(phi, dx, dy)
 
-    un = uhat.copy()
-    vn = vhat.copy()
+    un = uhat
+    vn = vhat
     un[1:-1, 1:-1] -= d * phi_gradient_x[1:-1, 1:-1]
     vn[1:-1, 1:-1] -= d * phi_gradient_y[1:-1, 1:-1]
 
-    un_face = u_face_hat.copy()
-    vn_face = v_face_hat.copy()
+    un_face = u_face_hat
+    vn_face = v_face_hat
     un_face[1:-1, 1:-1] -= d * (
         phi[2:-1, 1:-1] - phi[1:-2, 1:-1]
     ) / dx
     vn_face[1:-1, 1:-1] -= d * (
         phi[1:-1, 2:-1] - phi[1:-1, 1:-2]
     ) / dy
+
+    # Apply face-flux boundary conditions after projection.
     un_face, vn_face = apply_face_flux_bc(un_face, vn_face)
     return un, vn, un_face, vn_face
 
 
-def project(
-    uhat,
-    vhat,
-    u_face_hat,
-    v_face_hat,
-    phi,
-    config,
-    pressure_response=None,
-):
-    """Compatibility wrapper around :func:`project_velocity`."""
-    d = config.dt if pressure_response is None else pressure_response
-    return project_velocity(
-        uhat,
-        vhat,
-        u_face_hat,
-        v_face_hat,
-        phi,
-        config.dx,
-        config.dy,
-        d,
-    )
 
 
 def update_pressure(p, phi):

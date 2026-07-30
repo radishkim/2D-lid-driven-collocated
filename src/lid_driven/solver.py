@@ -1,3 +1,4 @@
+import time
 import numpy as np
 
 from .boundary import (
@@ -11,14 +12,12 @@ from .diagnostics import (
 )
 from .grid import initialize_fields
 from .operators import (
-    compute_u_rhs,
-    compute_v_rhs,
+    compute_momentum_rhs,
     interpolate_velocity_faces,
     momentum_pressure_response,
     project_velocity,
     rhie_chow_faces,
-    solve_u_diffusion_tdma,
-    solve_v_diffusion_tdma,
+    solve_diffusion_tdma,
     update_pressure,
 )
 from .poisson import solve_poisson
@@ -30,6 +29,10 @@ def run_simulation(config, checkpoint_callback=None):
     The numbered blocks deliberately follow the sibling staggered solver.
     Collocated-only operations are labelled 4-3a (Rhie--Chow face
     reconstruction) and the face-flux part of 4-6 (projection).
+
+    The solver advances the velocity field using AB2 convection and an
+    implicit diffusion correction, then enforces continuity with a pressure
+    correction from a Poisson solve.
     """
 
     # ------------------------------------------------------------
@@ -46,6 +49,8 @@ def run_simulation(config, checkpoint_callback=None):
     # ------------------------------------------------------------
     # 2. Initialize fields
     # ------------------------------------------------------------
+    # Allocate all collocated velocity, pressure, and face-flux arrays
+    # including ghost layers for boundary condition enforcement.
     fields = initialize_fields(config)
     phi = fields["phi"]
     p = fields["p"]
@@ -57,22 +62,27 @@ def run_simulation(config, checkpoint_callback=None):
     # Face-normal velocities carry continuity and convective mass flux.
     u_face = fields["u_face"]
     v_face = fields["v_face"]
-    up_face = fields["up_face"]
-    vp_face = fields["vp_face"]
 
     # ------------------------------------------------------------
     # 3. Apply initial boundary conditions
     # ------------------------------------------------------------
+    # Set ghost values for velocity and pressure before the time loop.
     u, v = apply_velocity_bc(u, v, u_lid)
     up, vp = apply_velocity_bc(up, vp, u_lid)
     p = apply_pressure_bc(p)
 
+    # Interpolate cell velocities to face locations for convection.
     u_face, v_face = interpolate_velocity_faces(u, v)
     up_face, vp_face = interpolate_velocity_faces(up, vp)
 
-    # The same coefficient must be used by Rhie--Chow, Poisson scaling,
-    # cell projection, and face projection.
-    pressure_response = momentum_pressure_response(dx, dy, dt, re)
+    # Rhie--Chow uses a local approximation to the inverse momentum
+    # diagonal.  The physical projection, however, comes from
+    # du/dt = -grad(phi), so its response coefficient is exactly dt.
+    # Reusing the smaller Rhie--Chow coefficient for the projection makes
+    # phi too large before p <- p + phi and destabilises the next momentum
+    # step through its -dt*grad(p) term.
+    rhie_chow_response = momentum_pressure_response(dx, dy, dt, re)
+    projection_response = dt
 
     error_history = []
     divergence_history = []
@@ -80,9 +90,14 @@ def run_simulation(config, checkpoint_callback=None):
     timestep = -1
     interrupted = False
 
+    start_time = time.perf_counter()
+    last_report_time = start_time
+
     # ------------------------------------------------------------
     # 4. Time marching loop
     # ------------------------------------------------------------
+    # Each step performs a predictor-corrector sequence with a pressure
+    # projection to preserve incompressibility.
     try:
         for timestep in range(config.max_timestep):
 
@@ -90,22 +105,7 @@ def run_simulation(config, checkpoint_callback=None):
             # 4-1. Compute momentum RHS
             #       AB2 convection + explicit CN half + old pressure
             # --------------------------------------------------------
-            rhsu = compute_u_rhs(
-                u,
-                v,
-                up,
-                vp,
-                u_face,
-                v_face,
-                up_face,
-                vp_face,
-                p,
-                dx,
-                dy,
-                dt,
-                re,
-            )
-            rhsv = compute_v_rhs(
+            rhsu, rhsv = compute_momentum_rhs(
                 u,
                 v,
                 up,
@@ -124,8 +124,8 @@ def run_simulation(config, checkpoint_callback=None):
             # --------------------------------------------------------
             # 4-2. Solve implicit diffusion correction using TDMA
             # --------------------------------------------------------
-            du = solve_u_diffusion_tdma(rhsu, dx, dy, dt, re)
-            dv = solve_v_diffusion_tdma(rhsv, dx, dy, dt, re)
+            du = solve_diffusion_tdma(rhsu, dx, dy, dt, re)
+            dv = solve_diffusion_tdma(rhsv, dx, dy, dt, re)
 
             # --------------------------------------------------------
             # 4-3. Intermediate cell-centred velocity
@@ -138,18 +138,21 @@ def run_simulation(config, checkpoint_callback=None):
             # 4-3a. Collocated-only Rhie--Chow face interpolation
             # --------------------------------------------------------
             u_face_hat, v_face_hat = rhie_chow_faces(
-                uhat, vhat, p, pressure_response, dx, dy
+                uhat, vhat, p, rhie_chow_response, dx, dy
             )
 
             # --------------------------------------------------------
             # 4-4. Build pressure-correction Poisson RHS
             # --------------------------------------------------------
+            # The divergence of the predicted face fluxes is the source term for
+            # the Poisson equation. The projection response scales the RHS so
+            # that phi is the correct pressure correction for the velocity step.
             poisson_rhs = compute_divergence(
                 u_face_hat,
                 v_face_hat,
                 dx,
                 dy,
-                divisor=pressure_response,
+                divisor=projection_response,
             )
 
             # --------------------------------------------------------
@@ -171,34 +174,40 @@ def run_simulation(config, checkpoint_callback=None):
                 phi,
                 dx,
                 dy,
-                pressure_response,
+                projection_response,
             )
             un, vn = apply_velocity_bc(un, vn, u_lid)
 
             # --------------------------------------------------------
             # 4-7. Save previous fields and update current fields
             # --------------------------------------------------------
-            up = u.copy()
-            vp = v.copy()
-            up_face = u_face.copy()
-            vp_face = v_face.copy()
+            # The previous step values are required by AB2 convection in the
+            # next iteration. Face fluxes for the previous step are the current
+            # projected face fluxes before they are replaced.
+            up = u
+            vp = v
+            up_face = u_face
+            vp_face = v_face
 
-            u = un.copy()
-            v = vn.copy()
-            u_face = un_face.copy()
-            v_face = vn_face.copy()
-
-            u, v = apply_velocity_bc(u, v, u_lid)
-            up, vp = apply_velocity_bc(up, vp, u_lid)
+            # Update the current state to the newly projected velocities.
+            u = un
+            v = vn
+            u_face = un_face
+            v_face = vn_face
 
             # --------------------------------------------------------
             # 4-8. Increment physical pressure
             # --------------------------------------------------------
+            # The pressure correction phi is added to the physical pressure field.
+            # The pressure mean is removed inside update_pressure to keep the
+            # Neumann problem well-posed.
             p = update_pressure(p, phi)
 
             # --------------------------------------------------------
             # 4-9. Check velocity convergence and face mass balance
             # --------------------------------------------------------
+            # Monitor the change from the previous step and the residual
+            # divergence of the projected face fluxes.
             total_error = compute_velocity_error(u, v, up, vp)
             corrected_divergence = compute_divergence(
                 u_face, v_face, dx, dy
@@ -209,19 +218,24 @@ def run_simulation(config, checkpoint_callback=None):
 
             # The Poisson residual is directly related to remaining face
             # divergence by the pressure-response coefficient.
-            pressure_residual = divergence_error / pressure_response
+            pressure_residual = divergence_error / projection_response
             error_history.append(total_error)
             divergence_history.append(divergence_error)
             pressure_residual_history.append(pressure_residual)
 
             if timestep % 100 == 0:
+                current_time = time.perf_counter()
+                interval_time = current_time - last_report_time
+                total_elapsed = current_time - start_time
+                last_report_time = current_time
                 max_u, max_v = get_max_velocity(u, v)
                 print(
                     f"[Step {timestep:7d}] "
+                    f"time = {total_elapsed:.3f}s, "
+                    f"interval = {interval_time:.3f}s, "
                     f"max|u| = {max_u:.6f}, "
                     f"max|v| = {max_v:.6f}, "
-                    f"error = {total_error:.6e}, "
-                    f"div = {divergence_error:.6e}"
+                    f"error = {total_error:.6e}"
                 )
 
             interval = config.checkpoint_interval
@@ -240,7 +254,8 @@ def run_simulation(config, checkpoint_callback=None):
                     error_history,
                     divergence_history,
                     pressure_residual_history,
-                    pressure_response,
+                    projection_response,
+                    rhie_chow_response,
                     timestep,
                     interrupted=False,
                 ))
@@ -270,7 +285,8 @@ def run_simulation(config, checkpoint_callback=None):
         error_history,
         divergence_history,
         pressure_residual_history,
-        pressure_response,
+        projection_response,
+        rhie_chow_response,
         timestep,
         interrupted,
     )
@@ -286,7 +302,8 @@ def _build_results(
     error_history,
     divergence_history,
     pressure_residual_history,
-    pressure_response,
+    projection_response,
+    rhie_chow_response,
     timestep,
     interrupted,
 ):
@@ -303,7 +320,10 @@ def _build_results(
         "pressure_residual_history": np.asarray(
             pressure_residual_history
         ),
-        "pressure_response": pressure_response,
+        # Keep the existing key as the physical projection response for
+        # compatibility with saved-result consumers.
+        "pressure_response": projection_response,
+        "rhie_chow_response": rhie_chow_response,
         "final_timestep": timestep,
         "interrupted": interrupted,
     }

@@ -1,9 +1,12 @@
 def apply_velocity_bc(u, v, u_lid):
     """Apply lid-driven-cavity wall conditions through ghost values.
 
-    Both velocity components live at cell centres.  A Dirichlet wall value
+    Both velocity components live at cell centres. A Dirichlet wall value
     ``q_wall`` midway between a ghost and its neighbouring physical cell is
     imposed by ``q_ghost = 2*q_wall - q_inside``.
+
+    Ghost values are used to enforce wall boundary conditions in the
+    finite-volume stencils without explicitly modifying the internal field.
     """
     # West/east no-slip walls: u_wall = v_wall = 0.
     u[0, 1:-1] = -u[1, 1:-1]
@@ -19,7 +22,9 @@ def apply_velocity_bc(u, v, u_lid):
     u[1:-1, -1] = 2.0 * u_lid - u[1:-1, -2]
     v[1:-1, -1] = -v[1:-1, -2]
 
-    # Corner ghosts never enter an interior five-point stencil.
+    # Corner ghosts are set by averaging adjacent ghost/physical values.
+    # These corners are not used in the interior five-point stencils, but they
+    # keep the ghost layer consistent and avoid invalid values.
     for field in (u, v):
         field[0, 0] = 0.5 * (field[1, 0] + field[0, 1])
         field[0, -1] = 0.5 * (field[1, -1] + field[0, -2])
